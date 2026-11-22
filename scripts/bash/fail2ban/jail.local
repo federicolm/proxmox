@@ -1,6 +1,6 @@
-## Configurazione ottimizzata di Fail2ban per Proxmox VE
+## Configurazione ottimizzata di Fail2Ban per Proxmox VE
 [DEFAULT]
-ignoreip = 127.0.0.1/8 ::1 192.168.1.0/24 # qui si devono inserire gli ulteriori indirizzi ip di lan o pubblici che si vuol impedire che vengano bloccati da fail2ban
+ignoreip = 127.0.0.1/8 ::1 192.168.1.0/24
 
 [sshd]
 enabled = true
@@ -17,26 +17,7 @@ enabled = true
 port    = https,http,8006
 filter  = proxmox
 backend = systemd
-maxretry = 5
-findtime = 1d
-bantime  = -1
-[sshd]
-enabled = true
-port    = ssh
-# Forza l'uso del filtro sshd ma con backend systemd
-filter  = sshd
-backend = systemd
-# Questa riga è fondamentale: dice a fail2ban cosa cercare nel journal
-journalmatch = _SYSTEMD_UNIT=ssh.service
-maxretry = 5
-findtime = 1d
-bantime  = -1
-
-[proxmox]
-enabled = true
-port    = 8006
-filter  = proxmox
-logpath = /var/log/pveproxy/access.log
+journalmatch = _SYSTEMD_UNIT=pveproxy.service
 maxretry = 5
 findtime = 1d
 bantime  = -1

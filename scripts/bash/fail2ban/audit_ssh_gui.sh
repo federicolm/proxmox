@@ -7,6 +7,20 @@
 # Ciascuno riceverà l'email singolarmente con il proprio indirizzo nel campo To:
 EMAILS="indirizzo1@example.com indirizzo2@example.com"
 
+if [ -z "$EMAILS" ]; then exit 1; fi
+SENT_COUNT=0; FAILED_COUNT=0
+for DEST in $EMAILS; do
+    if echo "$DEST" | grep -qE '^[^@]+@[^@]+\.+$'; then
+        if mutt ... 2>/dev/null; then
+            ((SENT_COUNT++))
+        else
+            ((FAILED_COUNT++))
+        fi
+    else
+        ((FAILED_COUNT++))
+    fi
+done
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 JSON_HISTORY="$SCRIPT_DIR/attack_history.json"
 
@@ -41,6 +55,8 @@ fi
 PYTHON_PROCESSOR=$(python3 -c '
 import json, os, subprocess, re
 from datetime import datetime, timedelta
+import ipaddress
+script_dir = "'"$SCRIPT_DIR"'"
 
 json_path = "'"$JSON_HISTORY"'"
 data = {"last_timestamp": "", "daily": {}, "ips": {}, "ssh_ok": 0, "gui_ok": 0}
@@ -63,8 +79,11 @@ ssh_cmd = ["journalctl", "_SYSTEMD_UNIT=ssh.service", "--no-pager", "--output=sh
 ssh_res = subprocess.run(ssh_cmd, capture_output=True, text=True)
 
 # Estrazione log incrementale GUI
-gui_cmd = ["journalctl", "-u", "pvedaemon", "-u", "pveproxy", "--no-pager", "--output=short-iso"] + since_arg
-gui_res = subprocess.run(gui_cmd, capture_output=True, text=True)
+pvedaemon_cmd = ["journalctl", "-u", "pvedaemon", "--no-pager", "--output=short-iso"] + since_arg
+pveproxy_cmd = ["journalctl", "-u", "pveproxy", "--no-pager", "--output=short-iso"] + since_arg
+pvedaemon_res = subprocess.run(pvedaemon_cmd, capture_output=True, text=True)
+pveproxy_res = subprocess.run(pveproxy_cmd, capture_output=True, text=True)
+gui_res = pvedaemon_res.stdout + pveproxy_res.stdout
 
 ssh_ok_new = ssh_res.stdout.count("Accepted")
 gui_ok_new = gui_res.stdout.count("successful auth")
@@ -97,9 +116,14 @@ for line in gui_lines:
         if not re.match(r"^\d{4}-\d{2}-\d{2}$", date_part):
             date_part = now.strftime("%Y-%m-%d")
             
-        ip_match = re.search(r"([0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3})", line)
+        ip_match = re.search(r"authentication failure.*from\s+([0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3})", line)
         if ip_match:
             ip = ip_match.group(1)
+            try:
+                ipaddress.ip_address(ip)
+            except ValueError:
+                continue
+            
             if date_part not in data["daily"]:
                 data["daily"][date_part] = {"ssh": 0, "gui": 0}
             data["daily"][date_part]["gui"] += 1
@@ -112,13 +136,17 @@ for line in gui_lines:
 # Ottimizzazione GeoIP: esegue la risoluzione solo per i top attaccanti non ancora censiti nel JSON
 sorted_ips_temp = sorted(data["ips"].items(), key=lambda x: x[1]["count"], reverse=True)
 for ip, info in sorted_ips_temp[:20]:
-    if info["country"] == "Unknown":
-        geo = subprocess.run(["geoiplookup", ip], capture_output=True, text=True)
-        if geo.returncode == 0 and geo.stdout:
-            parts = geo.stdout.split(":")
-            if len(parts) > 1 and "IP Address not found" not in parts[1]:
-                country_name = parts[1].strip().split(", ")[-1]
-                data["ips"][ip]["country"] = country_name
+    try:
+        ipaddress.ip_address(ip)
+    except ValueError:
+        continue
+    
+    geo = subprocess.run(["geoiplookup", ip], capture_output=True, text=True)
+    if geo.returncode == 0 and geo.stdout:
+        parts = geo.stdout.split(":")
+        if len(parts) > 1 and "IP Address not found" not in parts[1]:
+            country_name = parts[1].strip().split(", ")[-1]
+            data["ips"][ip]["country"] = country_name
 
 data["last_timestamp"] = now_str
 
@@ -126,14 +154,36 @@ data["last_timestamp"] = now_str
 with open(json_path, "w") as f:
     json.dump(data, f, indent=2)
 
-# AUTO-BAN MASSIVO NATIVO IN PYTHON SU TUTTI GLI IP
+# AUTO-BAN MASSIVO NATIVO IN PYTHON SU TUTTI GLI IP (CON WHITELIST SUPPORT)
 all_banned_raw = subprocess.run(["fail2ban-client", "status", "sshd"], capture_output=True, text=True).stdout + \
                  subprocess.run(["fail2ban-client", "status", "proxmox"], capture_output=True, text=True).stdout
 
+# Prima di tutto: rimuovi IP in whitelist da tutti i ban attivi
+for ip in whitelist_ips:
+    for jail_name in ["sshd", "proxmox"]:
+        unban_result = subprocess.run(["fail2ban-client", "set", jail_name, "unbanip", ip], 
+                                     capture_output=True, text=True)
+        if unban_result.returncode == 0:
+            print(f"[WHITELIST] ✓ Unbanned {ip} from {jail_name} (whitelist bypass activated)", file=sys.stderr)
+
+# Ora processa ban normali (skip IP in whitelist)
 for ip, info in data["ips"].items():
-    if ip not in all_banned_raw:
-        jail_to_use = "sshd" if info["ssh"] >= info["gui"] else "proxmox"
-        subprocess.run(["fail2ban-client", "set", jail_to_use, "banip", ip], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # SALTA IP IN WHITELIST - non possono mai essere bannati
+    if str(ip) in whitelist_ips:
+        print(f"[WHITELIST] ⚠️  Skipping ban for {ip} (in whitelist)", file=sys.stderr)
+        continue
+    
+    jail_to_use = "sshd" if info["ssh"] >= info["gui"] else "proxmox"
+    
+    final_status = subprocess.run(["fail2ban-client", "status", jail_to_use], 
+                                 capture_output=True, text=True).stdout
+    
+    if ip not in final_status:
+        result = subprocess.run(["fail2ban-client", "set", jail_to_use, "banip", ip], 
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if result.returncode != 0:
+            print(f"Failed to ban {ip}: {result.stderr}", file=sys.stderr)
+    time.sleep(0.3)
 
 total_fails = sum(info["count"] for info in data["ips"].values())
 sorted_ips = sorted(data["ips"].items(), key=lambda x: x[1]["count"], reverse=True)
@@ -173,13 +223,75 @@ print(json.dumps({
 }))
 ')
 
-TOTAL_FAILS=$(echo "$PYTHON_PROCESSOR" | python3 -c "import sys, json; print(json.load(sys.stdin)['total_fails'])")
-SSH_OK=$(echo "$PYTHON_PROCESSOR" | python3 -c "import sys, json; print(json.load(sys.stdin)['ssh_ok'])")
-GUI_OK=$(echo "$PYTHON_PROCESSOR" | python3 -c "import sys, json; print(json.load(sys.stdin)['gui_ok'])")
-FIRST_DATE=$(echo "$PYTHON_PROCESSOR" | python3 -c "import sys, json; print(json.load(sys.stdin)['first_date'])")
-LABELS=$(echo "$PYTHON_PROCESSOR" | python3 -c "import sys, json; print(json.dumps(json.load(sys.stdin)['labels']))")
-DATA_SSH=$(echo "$PYTHON_PROCESSOR" | python3 -c "import sys, json; print(json.dumps(json.load(sys.stdin)['data_ssh']))")
-DATA_GUI=$(echo "$PYTHON_PROCESSOR" | python3 -c "import sys, json; print(json.dumps(json.load(sys.stdin)['data_gui']))")
+TOTAL_FAILS=$(echo "$PYTHON_PROCESSOR" | python3 -c '
+import sys, json
+try:
+    data = json.load(sys.stdin)
+    print(data["total_fails"])
+except (json.JSONDecodeError, KeyError, Exception) as e:
+    print(f"JSON parse error: {e}", file=sys.stderr)
+    sys.exit(1)
+')
+
+SSH_OK=$(echo "$PYTHON_PROCESSOR" | python3 -c '
+import sys, json
+try:
+    data = json.load(sys.stdin)
+    print(data["ssh_ok"])
+except Exception as e:
+    print(f"JSON error: {e}", file=sys.stderr)
+    sys.exit(1)
+')
+
+GUI_OK=$(echo "$PYTHON_PROCESSOR" | python3 -c '
+import sys, json
+try:
+    data = json.load(sys.stdin)
+    print(data["gui_ok"])
+except Exception as e:
+    print(f"JSON error: {e}", file=sys.stderr)
+    sys.exit(1)
+')
+
+FIRST_DATE=$(echo "$PYTHON_PROCESSOR" | python3 -c '
+import sys, json
+try:
+    data = json.load(sys.stdin)
+    print(data["first_date"])
+except Exception as e:
+    print(f"JSON error: {e}", file=sys.stderr)
+    sys.exit(1)
+')
+
+LABELS=$(echo "$PYTHON_PROCESSOR" | python3 -c '
+import sys, json
+try:
+    data = json.load(sys.stdin)
+    print(json.dumps(data["labels"]))
+except Exception as e:
+    print(f"JSON error: {e}", file=sys.stderr)
+    sys.exit(1)
+')
+
+DATA_SSH=$(echo "$PYTHON_PROCESSOR" | python3 -c '
+import sys, json
+try:
+    data = json.load(sys.stdin)
+    print(json.dumps(data["data_ssh"]))
+except Exception as e:
+    print(f"JSON error: {e}", file=sys.stderr)
+    sys.exit(1)
+')
+
+DATA_GUI=$(echo "$PYTHON_PROCESSOR" | python3 -c '
+import sys, json
+try:
+    data = json.load(sys.stdin)
+    print(json.dumps(data["data_gui"]))
+except Exception as e:
+    print(f"JSON error: {e}", file=sys.stderr)
+    sys.exit(1)
+')
 
 # ------------------------------------------------------------------------------
 # 2. GENERAZIONE STRUTTURA HTML BASE
@@ -271,7 +383,9 @@ echo "</table>" >> "$REPORT_HTML"
 echo "<h2>🎯 Target Intelligence</h2>" >> "$REPORT_HTML"
 
 SSH_RAW=$(journalctl _SYSTEMD_UNIT=ssh.service --no-pager 2>/dev/null)
-GUI_RAW=$(journalctl -u pvedaemon -u pveproxy --no-pager 2>/dev/null)
+pvedaemon_raw=$(journalctl -u pvedaemon --no-pager 2>/dev/null)
+pveproxy_raw=$(journalctl -u pveproxy --no-pager 2>/dev/null)
+GUI_RAW="$pvedaemon_raw$pveproxy_raw"
 
 top_ssh_users=$(grep "Failed password" <<< "$SSH_RAW" | sed -n 's/.*for \(invalid user \)\?\([^ ]*\) from.*/\2/p' | sort 2>/dev/null | uniq -c | sort -nr 2>/dev/null | head -n 5 | xargs)
 top_gui_users=$(grep "authentication failure" <<< "$GUI_RAW" | sed -n 's/.*user=\([^ ]*\).*/\1/p' | cut -d' ' -f1 | sort 2>/dev/null | uniq -c | sort -nr 2>/dev/null | head -n 5 | xargs)
@@ -348,8 +462,78 @@ EOF
 # 6. INVIO E-MAIL MULTIPLE (SINGOLE IN "TO:") CON ALLEGATO RINOMINATO
 # ------------------------------------------------------------------------------
 if [ -f "$REPORT_HTML" ]; then
+    if [ -z "$EMAILS" ]; then
+        echo -e "\e[31m[-] Nessun destinatario email configurato!\e[0m" >&2
+        exit 1
+    fi
+    
+    SENT_COUNT=0
+    FAILED_COUNT=0
+    
     for DEST in $EMAILS; do
-        echo "In allegato il Security Audit a colori per Proxmox." | mutt -e "set content_type=text/html" -s "Sentinel Security Audit - $(hostname)" -a "$REPORT_HTML" -- "$DEST"
+        if echo "$DEST" | grep -qE '^[^@]+@[^@]+\.+$'; then
+            if mutt -e "set content_type=text/html" -s "Sentinel Security Audit - $(hostname)" -a "$REPORT_HTML" -- "$DEST" 2>/dev/null; then
+                echo -e "\e[32m[+] Email inviata a: $DEST\e[0m"
+                ((SENT_COUNT++))
+            else
+                echo -e "\e[31m[-] FALLITO invio email a: $DEST\e[0m" >&2
+                ((FAILED_COUNT++))
+            fi
+        else
+            echo -e "\e[33m[!] Formato email invalido, saltato: $DEST\e[0m" >&2
+            ((FAILED_COUNT++))
+        fi
     done
-    echo -e "\e[32m[+] Report inviato correttamente a tutti i destinatari (Allegato: pve_sentinel_${CURRENT_DATE_STR}.html)\e[0m"
+    
+    if [ $FAILED_COUNT -eq 0 ]; then
+        echo -e "\e[32m[+] Report inviato correttamente a tutti i destinatari ($SENT_COUNT totali)\e[0m"
+    else
+        echo -e "\e[33m[!] Report parzialmente inviato: $SENT_COUNT OK, $FAILED_COUNT FALLITI\e[0m" >&2
+    fi
 fi
+
+# WHITELIST LOADING - IP/Subnet che NON possono mai essere bannati
+whitelist_path = "/etc/fail2ban/whitelist.txt"
+if not os.path.exists(whitelist_path):
+    # Fallback: cerca nella stessa cartella dello script  
+    fallback_whitelist = os.path.join(script_dir, "whitelist.txt")
+    if os.path.exists(fallback_whitelist):
+        whitelist_path = fallback_whitelist
+
+whitelist_ips = set()
+if os.path.exists(whitelist_path):
+    try:
+        with open(whitelist_path, 'r') as f:
+            for line in f:
+                line = line.strip()
+                # Salta commenti e righe vuote
+                if not line or line.startswith('#'):
+                    continue
+                
+                # Supporta sia IPv4 che IPv6 CIDR (strict=False permette /32 implicito)
+                try:
+                    ip_network = ipaddress.ip_network(line, strict=False)
+                    whitelist_ips.update(ip_network.addresses)
+                except ValueError as e:
+                    print(f"Warning: Invalid IP/network in whitelist '{line}': {e}", file=sys.stderr)
+    except Exception as e:
+        print(f"Warning: Could not load whitelist from {whitelist_path}: {e}", file=sys.stderr)
+else:
+    print("Info: No whitelist found at", whitelist_path, "(banning enabled normally)", file=sys.stderr)
+
+echo "<h2>📜 IP/Network Whitelist (Non Bannabili)</h2>" >> "$REPORT_HTML"
+echo "<p><b>IP/Subnet esentati dai ban permanenti:</b></p>" >> "$REPORT_HTML"
+echo '<ul style="list-style: none; padding: 0;">' >> "$REPORT_HTML"
+
+echo "$PYTHON_PROCESSOR" | python3 -c '
+import sys, json, os
+d = json.load(sys.stdin)
+whitelist_file = "/etc/fail2ban/whitelist.txt"
+if os.path.exists(whitelist_file):
+    with open(whitelist_file) as f:
+        lines = [l.strip() for l in f if l.strip() and not l.startswith("#")]
+        for net in lines[:10]:  # Mostra solo primi 10 per brevità
+            print(f"<li style=\"color: #69f0ae; font-size: 12px;\">{net}</li>")
+' >> "$REPORT_HTML"
+
+echo "</ul>" >> "$REPORT_HTML"

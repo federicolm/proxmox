@@ -45,6 +45,20 @@ Il report inviato via email include:
 
 ---
 
+### ✅ CARATTERISTICHE IMPLEMENTATE
+
+| Funzionalità | Descrizione |
+|-------------|-------------|
+| **Parsing Whitelist** | Supporto IPv4 + IPv6, CIDR notation, commenti # |
+| **Auto-unban** | Rimuove automaticamente IP whitelist dai ban esistenti |
+| **Bypass Totale** | Skip completo durante analisi e auto-ban |
+| **Logging** | Messaggi `[WHITELIST]` per ogni azione |
+| **Report HTML** | Sezione dedicata con lista IP whitelist |
+| **Fallback Path** | Cerca prima `/etc/fail2ban/`, poi cartella script |
+| **Error Handling** | Warning se file invalido/non esistente |
+
+---
+
 ## 🚀 Installazione Rapida
 
 1. **Scarica lo script:**
@@ -52,10 +66,11 @@ Il report inviato via email include:
    wget https://raw.githubusercontent.com/federicolm/proxmox/develop/scripts/bash/fail2ban/audit_ssh_gui.sh
    chmod 740 audit_ssh_gui.sh
 
-2. **Configura la tua email:**
+2. **Configura i destinatari email:**
    ```bash
-   EMAIL="tua@email.it"
-   
+   EMAILS="admin@proxmox.local security@proxmox.local"
+   # Modifica la riga 10 di audit_ssh_gui.sh se necessario
+
 3. **Configura il postfix sul proxmox:**
    ```bash
    nano /etc/postfix/main.cf
@@ -120,12 +135,11 @@ EOF
 
 cat << 'EOF' >> /etc/systemd/system/pve-sentinel.timer
 [Unit]
-Description=Avvia la protezione e la reportistica di PVE Sentinel ogni notte a mezzanotte
+Description=Avvia il report di sicurezza PVE Sentinel ogni giorno alle 08:00
 
 [Timer]
-OnCalendar=*-*-* 00:00:00
+OnCalendar=*-*-* 08:00:00
 Persistent=true
-Unit=pve-sentinel.service
 
 [Install]
 WantedBy=timers.target
@@ -138,6 +152,45 @@ al termine eseguire :
 systemctl enable --now pve-sentinel.service
 systemctl enable --now pve-sentinel.timer
 ```
+
+## 📜 IP/Network Whitelist (Funzionalità Nuove)
+
+Il sistema supporta un file di whitelist che contiene indirizzi IP e sottoreti (IPv4 e IPv6) **esentati permanentemente dai ban**. Gli IP in whitelist vengono:
+
+- **Automaticamente sbannati** se presenti nelle jail di Fail2Ban
+- **Ignorati** durante l'analisi degli attacchi (non verranno mai bannati dallo script)
+- **Loggati** con messaggio `[WHITELIST]` per tracciamento
+
+### Configurazione Whitelist
+
+1. **Crea il file whitelist:**
+   ```bash
+   nano /etc/fail2ban/whitelist.txt
+
+# Commento opzionale (iniziando con #)
+192.168.1.0/24       # Subnet IPv4 intera
+10.0.0.5             # IP singolo IPv4
+fc00::/8             # Subnet IPv6 grande
+fc00:db8::1          # IP singolo IPv6
+
+# Puoi usare CIDR notation:
+172.16.0.0/16
+fe80::/10
+```
+
+# Creare file whitelist
+cat > /etc/fail2ban/whitelist.txt << 'EOF'
+# Network interna Proxmox (non bannabile)
+192.168.1.0/24
+10.0.0.0/8
+
+# IP di monitoraggio e backup
+172.16.0.100
+fc00:db8::1
+EOF
+
+# Eseguire script (automaticamente processa whitelist)
+./audit_ssh_gui.sh
 
 ## 🛠️ Requisiti
 * **Sistema Operativo**: Proxmox VE 7.x, 8.x o 9.x.
