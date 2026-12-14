@@ -1,23 +1,27 @@
 ## Configurazione ottimizzata di Fail2Ban per Proxmox VE
+## Policy (SSH e Web GUI): ban di 24 ore al 3o tentativo fallito entro 24 ore
 [DEFAULT]
+# IP/reti che Fail2Ban non banna mai: adattare alla propria rete di gestione.
+# PVE Sentinel rispetta questi valori anche durante il ban retroattivo.
 ignoreip = 127.0.0.1/8 ::1 192.168.1.0/24
 
 [sshd]
-enabled = true
-port    = ssh
-filter  = sshd
-backend = systemd
+enabled  = true
+port     = ssh
+filter   = sshd
+backend  = systemd
 journalmatch = _SYSTEMD_UNIT=ssh.service
-maxretry = 5
+maxretry = 3
 findtime = 1d
-bantime  = -1
+bantime  = 24h
 
 [proxmox]
-enabled = true
-port    = https,http,8006
-filter  = proxmox
-backend = systemd
-journalmatch = _SYSTEMD_UNIT=pveproxy.service
-maxretry = 5
+enabled  = true
+port     = https,http,8006
+filter   = proxmox
+backend  = systemd
+# I login falliti della Web GUI vengono registrati da pvedaemon
+journalmatch = _SYSTEMD_UNIT=pvedaemon.service + _SYSTEMD_UNIT=pveproxy.service
+maxretry = 3
 findtime = 1d
-bantime  = -1
+bantime  = 24h

@@ -1,0 +1,4 @@
+# Tutti i file di testo del repository sono destinati a Linux / Proxmox VE:
+# vanno salvati nel repository e scaricati in locale sempre con fine riga LF,
+# anche su Windows (ha la precedenza su core.autocrlf).
+* text=auto eol=lf

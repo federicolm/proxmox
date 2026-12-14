@@ -1,0 +1,5 @@
+# File personali di PVE Sentinel: non vanno pubblicati
+sentinel.conf
+whitelist.txt
+attack_history.json
+attack_history.json.*
