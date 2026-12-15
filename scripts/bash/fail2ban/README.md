@@ -7,7 +7,7 @@
 **PVE Sentinel** è un motore di **Retroactive Enforcement** e **Threat Intelligence Reporting** per Proxmox Virtual Environment.
 
 > 💡 **Perché questo script è fondamentale?**  
-> Fail2Ban blocca gli attacchi *in tempo reale*, ma ignora completamente gli attacchi avvenuti *prima* della sua attivazione o durante i riavvii del servizio.  
+> Fail2Ban blocca gli attacchi *in tempo reale*, ma all'avvio rilegge i log solo fino a `findtime` indietro: gli attacchi più vecchi, avvenuti *prima* della sua attivazione o durante un lungo fermo del servizio, vengono ignorati.  
 > **PVE Sentinel colma questo buco di sicurezza**: analizza lo storico dei log di sistema (`journalctl`), individua gli IP che hanno superato la soglia di tentativi falliti e **forza Fail2Ban ad applicare il ban retroattivo**, generando contestualmente un report visuale avanzato.
 
 ---
@@ -17,11 +17,24 @@
 | Funzionalità | Fail2Ban Standard | PVE Sentinel + Fail2Ban |
 | :--- | :---: | :---: |
 | **Protezione In Tempo Reale** | ✅ | ✅ |
-| **Ban Retroattivo (Storico Log)** | ❌ | ✅ |
-| **Cross-Service Intelligence** *(Incrocio SSH + Web GUI)* | ❌ | ✅ |
-| **Geolocalizzazione IP (GeoIP)** | ❌ | ✅ |
-| **Report Grafico Email (Dark Dashboard)** | ❌ | ✅ |
+| **Ban Retroattivo** *(intero storico dei log, Deep History)* | ⚠️ solo l'ultima finestra `findtime` | ✅ |
+| **Analisi Incrementale** *(riparte dal punto esatto dopo riavvii o fermi)* | ⚠️ dopo un fermo perde gli eventi più vecchi di `findtime` | ✅ |
+| **Storico Persistente** *(statistiche oltre la rotazione del journal)* | ❌ il database conserva solo i ban | ✅ |
+| **Auto-Ban Intelligente** *(anche i bot "lenti" che restano sotto soglia)* | ❌ conta solo i tentativi entro `findtime` | ✅ |
+| **Cross-Service Intelligence** *(Incrocio SSH + Web GUI)* | ❌ ogni jail conta per conto suo | ✅ |
+| **Geolocalizzazione IP (GeoIP)** *(nazione di ogni IP, Top 5 Nations)* | ❌ | ✅ |
 | **Analisi dei Target** *(Utenti presi di mira)* | ❌ | ✅ |
+| **Supporto IPv6** | ✅ | ✅ |
+| **Whitelist IP/Subnet** *(IPv4 e IPv6, notazione CIDR)* | ✅ `ignoreip` | ✅ `whitelist.txt` + `ignoreip` |
+| **Auto-Unban della Whitelist** *(rimuove i ban già attivi degli IP in whitelist)* | ⚠️ solo al riavvio di Fail2Ban | ✅ a ogni esecuzione |
+| **Report Grafico Email (Dark Dashboard)** | ⚠️ solo un'email di testo per ogni ban (`action_mw`, `action_mwl`) | ✅ |
+| **Top 10 Offenders** *(tentativi, nazione, target e stato del ban)* | ❌ | ✅ |
+| **Login Riusciti** *(conteggio SSH e Web GUI)* | ❌ | ✅ |
+| **Statistiche e Grafico Giornaliero** *(attacchi, ban attivi, policy, andamento)* | ⚠️ solo contatori dall'avvio (`fail2ban-client status`) | ✅ |
+| **Configurazione Esterna** *(dati personali fuori dallo script)* | ✅ `jail.local` | ✅ `sentinel.conf` |
+| **Zero Dipendenze Manuali** *(installa da solo i pacchetti mancanti)* | ❌ | ✅ |
+
+✅ disponibile · ⚠️ solo in parte · ❌ non disponibile
 
 ---
 
