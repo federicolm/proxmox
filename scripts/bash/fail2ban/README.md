@@ -228,7 +228,7 @@ systemctl enable --now pve-sentinel.timer
 
 Il sistema supporta un file di whitelist che contiene indirizzi IP e sottoreti (IPv4 e IPv6) **esentati dai ban**. A ogni esecuzione gli IP in whitelist vengono:
 
-- **Automaticamente sbannati** se presenti nelle jail di Fail2Ban
+- **Automaticamente sbannati** se presenti nelle jail `sshd` e `proxmox` di Fail2Ban
 - **Ignorati** durante l'analisi degli attacchi: non vengono conteggiati e non verranno mai bannati dallo script
 - **Loggati** con messaggio `[WHITELIST]` per tracciamento
 - **Elencati** nella sezione dedicata del report
@@ -262,7 +262,7 @@ Oltre al file, lo script non banna mai gli `ignoreip` delle jail di Fail2Ban (es
 | Funzionalità | Descrizione |
 |-------------|-------------|
 | **Parsing Whitelist** | Supporto IPv4 + IPv6, notazione CIDR, commenti `#` (su riga intera o a fine riga) |
-| **Auto-unban** | Rimuove automaticamente gli IP in whitelist dai ban esistenti in tutte le jail |
+| **Auto-unban** | Rimuove automaticamente gli IP in whitelist dai ban esistenti nelle jail `sshd` e `proxmox` |
 | **Bypass Totale** | Skip completo durante analisi e auto-ban |
 | **ignoreip** | Anche gli `ignoreip` di Fail2Ban e il loopback non vengono mai bannati dallo script |
 | **Logging** | Messaggi `[WHITELIST]` per ogni azione: voci caricate, righe non valide, ban rimossi, tentativi ignorati |
@@ -303,6 +303,7 @@ Lo script richiede privilegi di root per leggere i log di sistema (`journalctl`)
 - un lock impedisce due esecuzioni contemporanee;
 - storico e report sono creati con permessi riservati a root, il report in una cartella temporanea privata;
 - i dati provenienti dai log, come i nomi utente scelti dagli attaccanti, vengono sottoposti a escaping HTML nel report;
+- il filtro `proxmox.conf` e lo script leggono IP ed esito del login solo da punti del messaggio che l'attaccante non controlla: un nome utente costruito ad arte non può far bannare un altro IP né far passare un tentativo fallito per un accesso riuscito (*log injection*);
 - lo script non banna mai gli IP in whitelist, negli `ignoreip` di Fail2Ban o di loopback.
 
 ## ⭐ Se questo script ti è stato utile, lascia una stella su GitHub!

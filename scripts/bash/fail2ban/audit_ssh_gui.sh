@@ -40,9 +40,16 @@ LOCK_FILE="/run/pve-sentinel.lock"
 # Storico e report contengono dati di sicurezza: leggibili solo da root
 umask 077
 
-msg_ok()   { echo -e "\e[32m[+] $*\e[0m"; }
-msg_warn() { echo -e "\e[33m[!] $*\e[0m" >&2; }
-msg_err()  { echo -e "\e[31m[-] $*\e[0m" >&2; }
+# Colori solo su terminale: nel journal di systemd (avvio dal timer) i codici
+# ANSI comparirebbero come testo
+if [ -t 1 ] && [ -t 2 ]; then
+    C_OK=$'\e[32m'; C_WARN=$'\e[33m'; C_ERR=$'\e[31m'; C_END=$'\e[0m'
+else
+    C_OK=""; C_WARN=""; C_ERR=""; C_END=""
+fi
+msg_ok()   { printf '%s[+] %s%s\n' "$C_OK" "$*" "$C_END"; }
+msg_warn() { printf '%s[!] %s%s\n' "$C_WARN" "$*" "$C_END" >&2; }
+msg_err()  { printf '%s[-] %s%s\n' "$C_ERR" "$*" "$C_END" >&2; }
 
 # ------------------------------------------------------------------------------
 # CONTROLLI PRELIMINARI: PRIVILEGI DI ROOT E ISTANZA UNICA
@@ -182,9 +189,12 @@ LOOPBACK = [ipaddress.ip_network("127.0.0.0/8"), ipaddress.ip_network("::1/128")
 
 # sshd:      "Failed password for [invalid user ]<utente> from <ip> port <n> ssh2"
 # pvedaemon: "authentication failure; rhost=::ffff:<ip> user=<utente> msg=..."
+#            "<root@pam> successful auth for user '<utente>'"
+# Il nome utente e' scelto da chi tenta l'accesso: IP ed esito vengono letti solo da
+# posizioni che non puo' controllare (inizio del messaggio, ultimo " from <ip> port")
 SSH_FAIL_RE = re.compile(r"^Failed (?:password|keyboard-interactive/pam) for (?:invalid user )?(?P<user>.*) from (?P<ip>\S+) port \d+")
 SSH_OK_RE = re.compile(r"^Accepted \S+ for ")
-GUI_FAIL_RE = re.compile(r"authentication failure; rhost=(?P<ip>\S+) user=(?P<user>.*?)(?: msg=|$)")
+GUI_FAIL_RE = re.compile(r"^authentication failure; rhost=(?P<ip>\S+) user=(?P<user>.*?)(?: msg=|$)")
 GUI_OK_MARK = "successful auth for user"
 
 NOW = datetime.now()
@@ -415,10 +425,13 @@ def handle_entry(entry):
             return
         match = SSH_FAIL_RE.match(message)
     else:
-        if GUI_OK_MARK in message:
-            data["gui_ok"] += 1
+        # Prima il fallimento: un nome utente che contiene il testo del login
+        # riuscito non deve far passare un tentativo fallito per un accesso
+        match = GUI_FAIL_RE.match(message)
+        if not match:
+            if GUI_OK_MARK in message:
+                data["gui_ok"] += 1
             return
-        match = GUI_FAIL_RE.search(message)
     if not match:
         return
 
@@ -880,11 +893,12 @@ SUBJECT="Sentinel Security Audit - $(hostname)"
 SENT_COUNT=0
 FAILED_COUNT=0
 
-if [ -z "${EMAILS// /}" ]; then
+if [ -z "${EMAILS//[[:space:]]/}" ]; then
     msg_err "Nessun destinatario email configurato (EMAILS in /etc/fail2ban/sentinel.conf). Report disponibile in: $REPORT_HTML"
     exit 1
 fi
 
+set -f  # gli indirizzi vengono separati sugli spazi, senza espandere * e ? come nomi di file
 for DEST in $EMAILS; do
     if [[ ! "$DEST" =~ $EMAIL_REGEX ]]; then
         msg_warn "Formato email invalido, saltato: $DEST"
@@ -898,6 +912,8 @@ for DEST in $EMAILS; do
     fi
     # Corpo dell'email = report HTML (letto da stdin: mutt non apre l'editor interattivo)
     # Allegato = stesso report, da aprire nel browser per il grafico interattivo
+    # (mutt legge il file due volte e non lo modifica: l'avviso SC2094 non si applica)
+    # shellcheck disable=SC2094
     if mutt -e "set content_type=text/html" -e "set charset=utf-8" -e "set send_charset=utf-8" -e "set copy=no" \
             -s "$SUBJECT" -a "$REPORT_HTML" -- "$DEST" < "$REPORT_HTML"; then
         msg_ok "Email inviata a: $DEST"
